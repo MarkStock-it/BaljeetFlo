@@ -19,6 +19,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 /** Testing seam: forget which model answered, so a test can walk the chain. */
 export function resetModelCache() {
   resolvedModel = null;
+  healthCache.clear();
 }
 
 export class GeminiError extends Error {
@@ -138,6 +139,71 @@ async function toGeminiError(res: Response): Promise<GeminiError> {
 }
 
 /**
+ * One request through the chain, unwrapped to parsed JSON.
+ *
+ * Every failure mode becomes a GeminiError. A model that answers with prose
+ * instead of JSON is a GeminiError too: it used to throw a raw SyntaxError,
+ * which callers that only catch GeminiError let escape as a 500.
+ */
+async function onceJson<T>(apiKey: string, body: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await callChain(apiKey, body);
+  } catch {
+    throw new GeminiError("network_error", 503);
+  }
+  if (!res.ok) throw await toGeminiError(res);
+  const data = await res.json();
+  const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new GeminiError("empty_response", 502);
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new GeminiError("bad_json", 502);
+  }
+}
+
+/**
+ * The app's own key, from the environment.
+ *
+ * Bring-your-own-key was the only path, so one dead personal key (or a fresh
+ * account that skipped setup) took every AI feature down at once and left the
+ * app on the regex fallback. GEMINI_API_KEY is the server-wide key the app
+ * falls back to. It is read on the server only and never reaches the browser.
+ */
+export function appApiKey(): string | null {
+  const raw = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GEMINI_API_KEY ?? "";
+  const clean = cleanKeyInput(raw);
+  return clean.length > 0 ? clean : null;
+}
+
+/** Failures that mean "this key is no good", not "this request is no good". */
+const KEY_PROBLEMS = new Set([401, 403, 429]);
+
+/**
+ * One request, with one retry on the app's shared key.
+ *
+ * Revoked, restricted and rate-limited keys all look identical to the user
+ * ("the AI stopped working"), and the personal key used to be the only one
+ * the app had. When it fails, the shared key gets the same request once, so a
+ * stale key degrades to a working answer instead of to the regex parser. The
+ * log names the status, so a genuinely dead key is still visible.
+ */
+async function postJson<T>(apiKey: string, body: unknown): Promise<T> {
+  try {
+    return await onceJson<T>(apiKey, body);
+  } catch (e) {
+    const shared = appApiKey();
+    const retryable = e instanceof GeminiError && KEY_PROBLEMS.has(e.status);
+    if (!retryable || !shared || shared === apiKey) throw e;
+    console.warn(
+      `[gemini] key failed status=${(e as GeminiError).status}, retrying with GEMINI_API_KEY`
+    );
+    return onceJson<T>(shared, body);
+  }
+}
+
+/**
  * Minimal Gemini REST call (no SDK). JSON-mode via responseSchema.
  * Throws GeminiError on any failure; callers must fall back gracefully
  * (regex parser / templated copy).
@@ -147,24 +213,41 @@ export async function geminiJson<T>(opts: {
   prompt: string;
   schema: Record<string, unknown>;
 }): Promise<T> {
-  let res: Response;
-  try {
-    res = await callChain(opts.apiKey, {
-      contents: [{ parts: [{ text: opts.prompt }] }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: opts.schema,
-        temperature: 0.4,
+  return postJson<T>(opts.apiKey, {
+    contents: [{ parts: [{ text: opts.prompt }] }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseSchema: opts.schema,
+      temperature: 0.4,
+    },
+  });
+}
+
+/**
+ * Vision call for receipt photos: the image rides in the same request as the
+ * prompt, through the same model chain and the same auth header.
+ *
+ * The receipt path used to hardcode gemini-2.0-flash in a ?key= URL, which is
+ * the exact combination that breaks twice: that model is retired (404) and the
+ * query string leaks the key into access logs.
+ */
+export async function geminiImageJson<T>(opts: {
+  apiKey: string;
+  prompt: string;
+  imageBase64: string;
+  mime: string;
+}): Promise<T> {
+  return postJson<T>(opts.apiKey, {
+    contents: [
+      {
+        parts: [
+          { text: opts.prompt },
+          { inlineData: { mimeType: opts.mime || "image/jpeg", data: opts.imageBase64 } },
+        ],
       },
-    });
-  } catch {
-    throw new GeminiError("network_error", 503);
-  }
-  if (!res.ok) throw await toGeminiError(res);
-  const data = await res.json();
-  const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new GeminiError("empty_response", 502);
-  return JSON.parse(text) as T;
+    ],
+    generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
+  });
 }
 
 export type KeyCheck = { ok: true; clean: string } | { ok: false; message: string };
@@ -245,4 +328,22 @@ export async function validateKey(raw: string): Promise<KeyCheck> {
     };
   }
   return { ok: false, message: `Google returned ${code}. ${detail}` };
+}
+
+/**
+ * Key status is checked with a live ping, but a status screen that pings on
+ * every render would burn quota and add a second of latency to a settings page.
+ * Five minutes is short enough that a revoked key shows up while the user is
+ * still looking at the page.
+ */
+const healthCache = new Map<string, { at: number; result: KeyCheck }>();
+const HEALTH_TTL_MS = 5 * 60_000;
+
+export async function keyHealth(raw: string): Promise<KeyCheck> {
+  const key = cleanKeyInput(raw);
+  const hit = healthCache.get(key);
+  if (hit && Date.now() - hit.at < HEALTH_TTL_MS) return hit.result;
+  const result = await validateKey(key);
+  healthCache.set(key, { at: Date.now(), result });
+  return result;
 }

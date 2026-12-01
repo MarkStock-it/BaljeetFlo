@@ -203,7 +203,9 @@ export default function OnboardingPage() {
             Bring your own AI
           </h1>
           <p className="sub mt-2 mb-6 max-w-[34ch]">
-            Paste a Gemini API key. New ones start with AQ. and are long, so copy the whole thing. I check it before saving, and it&apos;s encrypted from that moment on.
+            BudgetFlow already has a key, so this is optional. Paste your own and the AI answers on
+            your quota instead. New keys start with AQ. and are long, so copy the whole thing. I
+            check it before saving, and it&apos;s encrypted from that moment on.
           </p>
           <input
             className="field"

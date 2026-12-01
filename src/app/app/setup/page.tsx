@@ -20,7 +20,15 @@ import {
   WalletIcon,
 } from "@/components/icons";
 
-type KeyInfo = { configured: boolean; verified?: boolean; broken?: boolean };
+type KeyInfo = {
+  configured: boolean;
+  verified?: boolean;
+  broken?: boolean;
+  /** Which key answers: the user's own, or the app's shared one. */
+  source?: "user" | "app" | "none";
+  fallback?: boolean;
+  message?: string;
+};
 type GuardianInfo = { url: string; code: string };
 
 const peso = (n: number) =>
@@ -66,7 +74,7 @@ export default function SetupPage() {
     });
     setKeyBusy(false);
     if (res.ok) {
-      setKeyInfo({ configured: true, verified: true });
+      setKeyInfo({ configured: true, verified: true, source: "user" });
       setNewKey("");
     } else {
       const data = await res.json();
@@ -252,22 +260,21 @@ export default function SetupPage() {
             <LockIcon size={17} />
           </span>
           <h2 className="text-[17px] font-bold">Your AI key</h2>
-          {keyInfo?.configured && keyInfo.verified && (
+          {keyInfo?.verified ? (
             <span className="good-text ml-auto inline-flex items-center gap-1 text-[13px] font-medium">
               <CheckIcon size={13} />
-              Active
+              {keyInfo.source === "app" ? "Included" : "Active"}
             </span>
-          )}
-          {keyInfo && !keyInfo.configured && (
-            <span className="warn-text ml-auto text-[13px] font-medium">Not set up</span>
-          )}
-          {keyInfo?.broken && (
-            <span className="warn-text ml-auto text-[13px] font-medium">Needs attention</span>
-          )}
+          ) : keyInfo ? (
+            <span className="warn-text ml-auto text-[13px] font-medium">
+              {keyInfo.configured || keyInfo.broken ? "Needs attention" : "Not set up"}
+            </span>
+          ) : null}
         </div>
         <p className="sub mt-3 text-[14px] leading-relaxed">
-          BudgetFlow runs on your own Gemini key. New keys from AI Studio start with AQ. and are long,
-          so paste the whole thing. It&apos;s checked against Google before it&apos;s saved and encrypted
+          Reading your spending works out of the box. A key of your own is optional: add one and the AI
+          answers on your quota instead of the app&apos;s. New keys from AI Studio start with AQ. and are
+          long, so paste the whole thing. It is checked against Google before it is saved, and encrypted
           from that moment on. Nothing about your spending is used to train anything.
         </p>
         <div className="mt-4 flex gap-2">
@@ -293,6 +300,9 @@ export default function SetupPage() {
           </button>
         </div>
         {keyError && <p className="warn-text mt-2.5 text-[14px]">{keyError}</p>}
+        {!keyError && keyInfo?.message && (
+          <p className="sub mt-2.5 text-[13px] leading-relaxed">{keyInfo.message}</p>
+        )}
       </section>
 
       {/* ── Guardian ───────────────────────────────────────────────────── */}

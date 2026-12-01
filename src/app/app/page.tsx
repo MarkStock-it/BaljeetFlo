@@ -506,7 +506,7 @@ export default function ChatHome() {
       if (!res.ok) {
         setPendingDraft(null);
         setSheet("choose");
-        setSheetError(data.error ?? "That receipt didn&apos;t come through. Type what you spent instead.");
+        setSheetError(data.error ?? "That receipt didn’t come through. Type what you spent instead.");
       } else {
         const d: ReceiptDraft = data.draft;
         setPendingDraft(d);
@@ -530,10 +530,10 @@ export default function ChatHome() {
     if (res.ok) {
       setSheet(null);
       setPendingDraft(null);
-      pushAssistant("Logged. I&apos;ll deduct each item so your history stays granular.", undefined);
+      pushAssistant("Logged. I’ll deduct each item so your history stays granular.", undefined);
       refresh();
     } else {
-      setSheetError("The approval didn&apos;t save. Try once more.");
+      setSheetError("The approval didn’t save. Try once more.");
     }
   }
 

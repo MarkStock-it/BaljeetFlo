@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
-import { cleanKeyInput, validateKey, geminiJson, GeminiError, resetModelCache } from "./gemini";
+import {
+  cleanKeyInput,
+  validateKey,
+  geminiJson,
+  geminiImageJson,
+  appApiKey,
+  GeminiError,
+  resetModelCache,
+} from "./gemini";
 
 const realFetch = globalThis.fetch;
 let calls: { url: string; headers: Headers; body: string }[] = [];
@@ -26,7 +34,21 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  delete process.env.GEMINI_API_KEY;
 });
+
+const SHARED_KEY = "AQ.Ab8RN6sharedkey00000000000000000000000";
+const OWNER_KEY = "AQ.Ab8RN6verylongkeyvalue0000000000000000";
+
+/** Mock that answers per key, so a retry can be told apart from the first try. */
+function mockFetchByKey(responder: (apiKey: string) => { status: number; body?: unknown }) {
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    calls.push({ url: String(url), headers, body: String(init?.body ?? "") });
+    const { status, body } = responder(headers.get("x-goog-api-key") ?? "");
+    return new Response(JSON.stringify(body ?? { error: { code: status } }), { status });
+  }) as typeof fetch;
+}
 
 test("cleanKeyInput strips whitespace and stray quotes", () => {
   assert.equal(cleanKeyInput('  AQ.Ab8RN6xyz  '), "AQ.Ab8RN6xyz");
@@ -138,6 +160,106 @@ test("a stalled upstream fails fast instead of holding the request open", async 
   await assert.rejects(
     () => geminiJson({ apiKey: "AQ.Ab8RN6verylongkeyvalue0000000000000000", prompt: "x", schema: { type: "object" } }),
     (e: unknown) => e instanceof GeminiError && e.status === 503
+  );
+});
+
+test("appApiKey reads GEMINI_API_KEY and survives paste damage", () => {
+  delete process.env.GEMINI_API_KEY;
+  assert.equal(appApiKey(), null);
+
+  process.env.GEMINI_API_KEY = `  "${SHARED_KEY}"\n`;
+  assert.equal(appApiKey(), SHARED_KEY);
+
+  process.env.GEMINI_API_KEY = "   ";
+  assert.equal(appApiKey(), null);
+});
+
+test("a revoked personal key retries once on the app key and still answers", async () => {
+  process.env.GEMINI_API_KEY = SHARED_KEY;
+  mockFetchByKey((key) =>
+    key === OWNER_KEY
+      ? { status: 401, body: { error: { message: "API key not valid." } } }
+      : ok({ candidates: [{ content: { parts: [{ text: '{"amount":140}' }] } }] })
+  );
+
+  const parsed = await geminiJson<{ amount: number }>({
+    apiKey: OWNER_KEY,
+    prompt: "x",
+    schema: { type: "object" },
+  });
+
+  assert.equal(parsed.amount, 140);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].headers.get("x-goog-api-key"), SHARED_KEY);
+});
+
+test("quota and restriction failures also fall back, but a server error does not", async () => {
+  process.env.GEMINI_API_KEY = SHARED_KEY;
+
+  for (const status of [403, 429]) {
+    resetModelCache();
+    calls = [];
+    mockFetchByKey((key) =>
+      key === OWNER_KEY
+        ? { status, body: { error: { message: "nope" } } }
+        : ok({ candidates: [{ content: { parts: [{ text: "{}" }] } }] })
+    );
+    await geminiJson({ apiKey: OWNER_KEY, prompt: "x", schema: { type: "object" } });
+    assert.equal(calls.length, 2, `expected a fallback for ${status}`);
+  }
+
+  resetModelCache();
+  calls = [];
+  mockFetchByKey(() => ({ status: 500, body: { error: { message: "backend blew up" } } }));
+  await assert.rejects(
+    () => geminiJson({ apiKey: OWNER_KEY, prompt: "x", schema: { type: "object" } }),
+    (e: unknown) => e instanceof GeminiError && e.status === 500
+  );
+  assert.equal(calls.length, 1, "a 500 is about the request, so it must not burn the app key");
+});
+
+test("no retry when there is no app key, or when it is the same key", async () => {
+  calls = [];
+  mockFetchByKey(() => ({ status: 401, body: { error: { message: "bad key" } } }));
+  await assert.rejects(
+    () => geminiJson({ apiKey: OWNER_KEY, prompt: "x", schema: { type: "object" } }),
+    (e: unknown) => e instanceof GeminiError && e.status === 401
+  );
+  assert.equal(calls.length, 1);
+
+  process.env.GEMINI_API_KEY = OWNER_KEY;
+  calls = [];
+  await assert.rejects(
+    () => geminiJson({ apiKey: OWNER_KEY, prompt: "x", schema: { type: "object" } }),
+    (e: unknown) => e instanceof GeminiError && e.status === 401
+  );
+  assert.equal(calls.length, 1, "retrying the same key would just burn quota twice");
+});
+
+test("receipt vision uses the model chain, inline data, and no key in the URL", async () => {
+  mockFetch(() => ok({ candidates: [{ content: { parts: [{ text: '{"total":120}' }] } }] }));
+
+  const draft = await geminiImageJson<{ total: number }>({
+    apiKey: OWNER_KEY,
+    prompt: "read this receipt",
+    imageBase64: "QUJD",
+    mime: "image/png",
+  });
+
+  assert.equal(draft.total, 120);
+  assert.ok(!calls[0].url.includes("gemini-2.0-flash"), "the retired model must never be called again");
+  assert.ok(!calls[0].url.includes("key="), "a key in the query string leaks into access logs");
+  assert.equal(calls[0].headers.get("x-goog-api-key"), OWNER_KEY);
+  assert.ok(calls[0].body.includes("inlineData"));
+  assert.ok(calls[0].body.includes("image/png"));
+});
+
+test("prose instead of JSON is a GeminiError, never a raw SyntaxError", async () => {
+  mockFetch(() => ok({ candidates: [{ content: { parts: [{ text: "Sure! Here is the total." }] } }] }));
+
+  await assert.rejects(
+    () => geminiJson({ apiKey: OWNER_KEY, prompt: "x", schema: { type: "object" } }),
+    (e: unknown) => e instanceof GeminiError && e.status === 502
   );
 });
 

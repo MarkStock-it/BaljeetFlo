@@ -65,17 +65,25 @@ export function calculateSafeToSpend(state: BudgetState, at: Date = new Date()):
   const monthlyPool = Math.max(0, state.income - fixedMonthly - state.hardSavingsGoal);
   const dailyPace = monthlyPool / daysInMonth;
 
-  // Flex liquidity left this month relative to pace, minus today's spend.
+  // Two views of what is left, both already net of today's spending:
+  //
+  //   pace       the daily allowance for today plus the rest of the month,
+  //              less what has gone out today
+  //   liquidity  the flexible caps less month-to-date spend and commitments
+  //
+  // Today's spend is inside the categories' month-to-date totals AND in
+  // spentToday, so subtracting it from a liquidity figure that already
+  // excludes it charged every peso twice: a ₱140 grocery run moved the hero
+  // number by ₱280. Take the smaller of the two net amounts instead, which is
+  // also what "whichever binds first" means.
   const flexibleSpent = state.categories
     .filter((c) => c.flexible)
     .reduce((s, c) => s + c.spent, 0);
-  const liquidity = Math.max(
-    0,
-    flexibleMonthly - flexibleSpent - (state.committedUpcoming ?? 0)
-  );
-  const paced = Math.min(dailyPace * daysRemaining, liquidity);
 
-  return Math.max(0, paced - state.spentToday - state.committedPending);
+  const paceLeftToday = dailyPace * daysRemaining - state.spentToday - state.committedPending;
+  const liquidityLeft = flexibleMonthly - flexibleSpent - (state.committedUpcoming ?? 0);
+
+  return Math.max(0, Math.min(paceLeftToday, liquidityLeft));
 }
 
 /**

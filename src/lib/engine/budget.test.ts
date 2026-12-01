@@ -53,6 +53,28 @@ test("STS: subtracts today's spending", () => {
   assert.equal(Math.round((clean - afterSpend) * 100) / 100, 500);
 });
 
+test("STS: a spend logged today is charged once, not twice", () => {
+  // Today's money lives in two places at once: the category's month-to-date
+  // spend and spentToday. The liquidity branch used to subtract it from both,
+  // so ₱140 of groceries moved the hero number by ₱280. The two branches are
+  // now compared as net amounts, and only one subtraction happens.
+  const at = new Date(2026, 1, 14, 12, 0, 0);
+  const before = baseState([cat("food", "Food", 4000, 0), cat("fun", "Fun", 3500, 0)]);
+  const after = baseState([cat("food", "Food", 4000, 140), cat("fun", "Fun", 3500, 0)], {
+    spentToday: 140,
+  });
+
+  const drop = calculateSafeToSpend(before, at) - calculateSafeToSpend(after, at);
+  assert.equal(Math.round(drop * 100) / 100, 140);
+});
+
+test("STS: still capped by liquidity when the caps run out before the pace does", () => {
+  const at = new Date(2026, 1, 14, 12, 0, 0);
+  const state = baseState([cat("food", "Food", 1000, 900)]);
+  // ₱100 left in the cap, far less than the pace allows for the rest of Feb.
+  assert.equal(calculateSafeToSpend(state, at), 100);
+});
+
 test("STS: never goes negative, flags via clamp at zero", () => {
   const state = baseState([cat("food", "Food", 100, 100)], { spentToday: 5000 });
   const sts = calculateSafeToSpend(state, new Date(2026, 1, 20, 12, 0, 0));

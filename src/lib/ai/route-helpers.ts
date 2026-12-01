@@ -1,5 +1,6 @@
 import { getStore } from "@/lib/store";
 import { decryptSecret } from "@/lib/auth/crypto";
+import { appApiKey, cleanKeyInput } from "./gemini";
 import type { BudgetState } from "@/lib/engine/budget";
 import { committedThisMonth, dueOccurrences, type Schedule } from "@/lib/engine/recurring";
 import type { RecurringRow, UserRow } from "@/lib/store/types";
@@ -37,13 +38,34 @@ export function pendingPosts(
     .filter((x) => x.due.length > 0);
 }
 
-export async function getUserApiKey(user: UserRow): Promise<string | null> {
+/** Which key the app would use for this user. */
+export type KeySource = "user" | "app" | "none";
+
+export function keySource(user: UserRow): KeySource {
+  if (user.geminiApiKeyEnc) return "user";
+  return appApiKey() ? "app" : "none";
+}
+
+/** The user's own stored key, or null when they never saved one. */
+async function ownApiKey(user: UserRow): Promise<string | null> {
   if (!user.geminiApiKeyEnc) return null;
   try {
-    return decryptSecret(user.geminiApiKeyEnc);
+    const key = cleanKeyInput(decryptSecret(user.geminiApiKeyEnc));
+    return key.length > 0 ? key : null;
   } catch {
+    // Stored but undecryptable: DATA_ENC_KEY changed, or the row predates it.
     return null;
   }
+}
+
+/**
+ * The key to call Gemini with: the user's own, else the app's.
+ *
+ * Every AI route goes through here, so "no key saved" now means "use the
+ * shared key" rather than "silently lose the feature".
+ */
+export async function getUserApiKey(user: UserRow): Promise<string | null> {
+  return (await ownApiKey(user)) ?? appApiKey();
 }
 
 export async function buildBudgetState(userId: string): Promise<BudgetState> {

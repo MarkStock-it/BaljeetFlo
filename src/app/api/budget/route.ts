@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/requireUser";
 import { getStore } from "@/lib/store";
-import { buildBudgetState, fmt } from "@/lib/ai/route-helpers";
+import { buildBudgetState, fmt, keySource } from "@/lib/ai/route-helpers";
 import { calculateSafeToSpend, remaining } from "@/lib/engine/budget";
 import { stackValue } from "@/lib/engine/stack";
 import { allocationStatus, reserveTotal, planProjection } from "@/lib/engine/plans";
@@ -70,7 +70,9 @@ export async function GET() {
   });
 
   return NextResponse.json({
-    hasGeminiKey: Boolean(user.geminiApiKeyEnc),
+    // Either key makes the AI work, so this asks "can the AI answer?" rather
+    // than "did this user paste a key?". The shared key counts.
+    hasGeminiKey: keySource(user) !== "none",
     safeToSpend: sts,
     safeToSpendLabel: fmt(sts),
     spentToday: state.spentToday,

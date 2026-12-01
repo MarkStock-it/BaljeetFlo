@@ -53,6 +53,9 @@ export default function GuidePage() {
         categories: cats,
         spentToday: snap.spentToday,
         committedPending: 0,
+        // The hero number subtracts what schedules still owe this month, so the
+        // walkthrough has to as well or the two disagree by that amount.
+        committedUpcoming: snap.recurringCommitted ?? 0,
       })
     : 0;
 
@@ -61,6 +64,8 @@ export default function GuidePage() {
   const pool = snap ? Math.max(0, snap.income - fixedTotal - snap.hardSavingsGoal) : 0;
   const pace = pool / daysInMonth;
   const pacedByDays = pace * daysLeft;
+  // Both figures are net of today, the same way the engine compares them.
+  const paceLeft = Math.max(0, pacedByDays - (snap?.spentToday ?? 0));
   const liquidity = Math.max(0, flexTotal - flexSpent);
 
   const checklist = snap
@@ -71,7 +76,7 @@ export default function GuidePage() {
           done: snap.allocation.ok && snap.allocation.allocated > 0,
           href: "/app/setup/budget",
         },
-        { label: "Your own Gemini key added", done: snap.hasGeminiKey, href: "/app/setup" },
+        { label: "Gemini key ready", done: snap.hasGeminiKey, href: "/app/setup" },
         { label: "First expense logged", done: snap.monthTransactions > 0, href: "/app" },
         { label: "Something set aside for later", done: snap.planReserved > 0, href: "/app/plans" },
       ]
@@ -158,24 +163,27 @@ export default function GuidePage() {
                 <div>
                   × {daysLeft} <span className="op">days left = {peso(pacedByDays)}</span>
                 </div>
+                <div>
+                  − {peso(snap.spentToday)} <span className="op">spent today</span>
+                </div>
                 <div className="rule">
+                  = {peso(paceLeft)} <span className="op">left under the pace</span>
+                </div>
+                <div>
                   {peso(flexTotal)} <span className="op">sitting in categories</span>
                 </div>
                 <div>
                   − {peso(flexSpent)} <span className="op">spent this month</span>
                 </div>
                 <div>
-                  = {peso(liquidity)} <span className="op">left to spend</span>
-                </div>
-                <div>
-                  − {peso(snap.spentToday)} <span className="op">spent today</span>
+                  = {peso(liquidity)} <span className="op">left in the caps</span>
                 </div>
               </div>
               <div
                 className="mt-4 flex items-baseline justify-between border-t pt-3"
                 style={{ borderColor: "var(--hairline)" }}
               >
-                <span className="micro">Whichever is tighter, minus today</span>
+                <span className="micro">Whichever is tighter</span>
                 <span className="num text-[19px] font-bold">{peso(live)}</span>
               </div>
               <p className="micro mt-2 leading-relaxed">
@@ -310,9 +318,10 @@ export default function GuidePage() {
         {/* ── 06 · Your data ───────────────────────────────────────────── */}
         <Chapter n="06" title="Your data, and who can see it">
           <div className="mt-1 space-y-3">
-            <Fact icon={<LockIcon size={16} />} title="Your own AI key">
-              BudgetFlow runs on your Gemini key, encrypted at rest and checked against Google before
-              it&apos;s ever saved. Spending categorisation happens with the key you own.
+            <Fact icon={<LockIcon size={16} />} title="A Gemini key, yours or the app&apos;s">
+              BudgetFlow ships with a key, so reading your spending works from the first message. Add
+              your own and it answers on your quota instead: checked against Google before it is
+              saved, then encrypted at rest.
             </Fact>
             <Fact icon={<ShieldIcon size={16} />} title="Passwords are hashed">
               Nothing readable is stored. Your ledger lives in the database, not in your browser, so
