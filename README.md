@@ -39,7 +39,9 @@ templated replies. Logging never breaks.
 
 1. Run `db/schema.sql` on your MariaDB instance.
 2. Copy `.env.example` to `.env.local`, fill `MARIADB_*`, set `JWT_SECRET` (long random string) and
-   `DATA_ENC_KEY` (32 bytes hex, encrypts users' Gemini keys at rest).
+   `DATA_ENC_KEY` (32 bytes hex, encrypts users' Gemini keys at rest). Set `GEMINI_API_KEY` too: it
+   is the app's own key, used when a user has none and retried once when a user's own key is
+   revoked or out of quota. Without it, AI features only work for users who paste a working key.
 3. Restart. The store selector switches from memory to MariaDB on its own.
 
 ## Checks
